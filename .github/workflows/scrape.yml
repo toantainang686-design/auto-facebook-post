@@ -1,0 +1,87 @@
+name: Scrape & Schedule Facebook Posts
+
+on:
+  schedule:
+    # Chạy lúc 05:00, 12:00, 19:00 giờ Việt Nam (UTC+7) = 22:00, 05:00, 12:00 UTC
+    # Cửa sổ quét: 19h→5h (10h) | 5h→12h (7h) | 12h→19h (7h) — khép kín cả ngày
+    - cron: '0 22,5,12 * * *'
+  workflow_dispatch:    # Cho phép chạy thủ công từ GitHub UI
+    inputs:
+      validate_only:
+        description: 'Chỉ kiểm tra kết nối Google Sheets và cấu trúc các tab'
+        type: boolean
+        default: true
+      clear_dedup:
+        description: 'Xóa dedup trước khi chạy (để đăng lại bài cũ)?'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-facebook-post
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      DB_BACKEND: sheets
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Kiểm tra kết nối Google Sheets
+        env:
+          GOOGLE_WEBAPP_URL: ${{ secrets.GOOGLE_WEBAPP_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+        run: python -c "from src.sheets_db import check_connection; check_connection(); print('Google Sheets connection OK')"
+
+      - name: Setup ffmpeg
+        if: ${{ !inputs.validate_only }}
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        with:
+          ffmpeg-version: release
+          github-token: ${{ github.token }}
+
+      - name: Tạo Facebook cookies file
+        if: ${{ !inputs.validate_only }}
+        env:
+          FACEBOOK_COOKIES: ${{ secrets.FACEBOOK_COOKIES }}
+        run: |
+          if [ -n "$FACEBOOK_COOKIES" ]; then
+            umask 077
+            cookie_file="$(mktemp)"
+            printf '%s\n' "$FACEBOOK_COOKIES" > "$cookie_file"
+            printf 'FACEBOOK_COOKIE_FILE=%s\n' "$cookie_file" >> "$GITHUB_ENV"
+          fi
+
+      - name: Xóa dedup (nếu được yêu cầu)
+        if: ${{ !inputs.validate_only && inputs.clear_dedup == 'true' }}
+        env:
+          GOOGLE_WEBAPP_URL: ${{ secrets.GOOGLE_WEBAPP_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+        run: python -c "from src.sheets_db import clear_history; clear_history()"
+
+      - name: Run scrape job
+        if: ${{ !inputs.validate_only }}
+        env:
+          GOOGLE_WEBAPP_URL: ${{ secrets.GOOGLE_WEBAPP_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          LOG_LEVEL: INFO
+        run: python -m src.main_scrape
