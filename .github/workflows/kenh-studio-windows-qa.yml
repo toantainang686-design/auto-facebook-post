@@ -1,0 +1,24 @@
+name: Kenh Studio package QA
+on:
+  push:
+    branches: [qa/kenh-studio-v2-windows-x64]
+    paths: ['.github/workflows/kenh-studio-windows-qa.yml', 'kenh-qa/run.ps1']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Windows runner
+        shell: pwsh
+        run: |
+          if (-not [Environment]::Is64BitOperatingSystem -or -not $IsWindows) { throw 'Expected Windows x64' }
+          Get-ComputerInfo -Property WindowsProductName,OsArchitecture
+      - name: Exercise original package
+        if: ${{ hashFiles('kenh-qa/run.ps1') != '' }}
+        shell: pwsh
+        run: ./kenh-qa/run.ps1
