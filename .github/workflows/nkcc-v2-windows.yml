@@ -1,0 +1,64 @@
+name: NKCC V2 Windows x64 QA
+on:
+  push:
+    branches: [nkcc-v2-windows-qa-20261222]
+    paths: ['nkcc-v2-bundle.json', '.github/workflows/nkcc-v2-windows.yml']
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Materialize source bundle
+        run: |
+          python -c "import json,pathlib; d=json.load(open('nkcc-v2-bundle.json',encoding='utf-8')); root=pathlib.Path('NKCC_V2'); [(root/p).parent.mkdir(parents=True,exist_ok=True) or (root/p).write_text(v,encoding='utf-8') for p,v in d.items()]"
+      - name: Install packaging and QA dependencies
+        run: |
+          python -m pip install pyinstaller==6.12.0 playwright
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed' } }
+          if (-not (Get-Command espeak-ng -ErrorAction SilentlyContinue)) { choco install espeak-ng -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'eSpeak installation failed' } }
+          $dirs = @("C:\Program Files\eSpeak NG", "C:\ProgramData\chocolatey\bin")
+          foreach ($dir in $dirs) { if (Test-Path $dir) { $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append } }
+      - name: Verify Windows tooling
+        run: |
+          python -c "import sys,struct,platform; print(platform.platform()); assert sys.platform=='win32' and struct.calcsize('P')==8"
+          ffmpeg -version
+          ffprobe -version
+          espeak-ng --voices=vi
+      - name: Build actual EXE
+        working-directory: NKCC_V2
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --name NuoiKenh2027V2 --add-data "web;web" app.py
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
+          Copy-Item dist\NuoiKenh2027V2.exe .
+      - name: Test exact executable on Windows x64
+        working-directory: NKCC_V2
+        run: |
+          python tests/test_exe.py --exe "$PWD\NuoiKenh2027V2.exe" --require-vietnamese --ui 2>&1 | Tee-Object -FilePath WINDOWS_QA.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Windows EXE tests failed' }
+      - name: Create deliverable
+        working-directory: NKCC_V2
+        run: |
+          $package = "NKCC_2027_V2.0_Win64"
+          New-Item -ItemType Directory -Path $package
+          Copy-Item NuoiKenh2027V2.exe,HUONG_DAN_V2.txt,WINDOWS_QA.txt,Mo_Mo_Phong.cmd,Run_Source.cmd,BUILD_WINDOWS.ps1,app.py,engine.py -Destination $package
+          Copy-Item web,tests -Destination $package -Recurse
+          Get-FileHash "$package\NuoiKenh2027V2.exe" -Algorithm SHA256 | Out-File "$package\EXE_SHA256.txt"
+          Compress-Archive -Path "$package\*" -DestinationPath "NUOI_KENH_AFFILIATE_CONTROL_CENTER_2027_V2.0_Win64.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NKCC-V2-Windows-QA
+          path: |
+            NKCC_V2/NUOI_KENH_AFFILIATE_CONTROL_CENTER_2027_V2.0_Win64.zip
+            NKCC_V2/WINDOWS_QA.txt
+          if-no-files-found: warn
